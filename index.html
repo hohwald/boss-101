@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Boss 1.0.1</title>
+<link rel="icon" href="favicon.png">
+<style>
+  body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+         background: #323264; font-family: -apple-system, "Segoe UI", Roboto, sans-serif; color: #fff; }
+  form { background: #252548; padding: 32px 36px; border-radius: 14px; width: min(360px, 86vw); text-align: center;
+         box-shadow: 0 8px 30px rgba(0,0,0,.35); }
+  h1 { margin: 0 0 6px; font-size: 34px; }
+  p { margin: 0 0 20px; color: #c8c8e0; }
+  input[type=password] { width: 100%; box-sizing: border-box; padding: 14px; font-size: 18px; border-radius: 10px;
+         border: 2px solid #55559a; background: #1a1a36; color: #fff; }
+  button { margin-top: 16px; width: 100%; padding: 14px; font-size: 20px; font-weight: bold; border: 0;
+         border-radius: 10px; background: #008000; color: #fff; cursor: pointer; }
+  button:disabled { opacity: .6; cursor: wait; }
+  label { display: block; margin-top: 14px; color: #c8c8e0; font-size: 15px; }
+  #message { min-height: 22px; margin-top: 14px; color: #ff8080; }
+</style>
+</head>
+<body>
+<form id="gate" autocomplete="off">
+  <h1>Boss 1.0.1</h1>
+  <p>Enter the passcode to play</p>
+  <input id="passcode" type="password" placeholder="Passcode" autofocus>
+  <label><input id="remember" type="checkbox" checked> Remember on this device</label>
+  <button id="go" type="submit">Play</button>
+  <div id="message"></div>
+</form>
+<script>
+// Settings written by tools/encrypt_web.py: salt, iterations, game bundle name
+const SETTINGS = {"salt": "KfFIOwlhNS2xaHu8Lj+osA==", "iterations": 600000, "bundle": "boss101.tar.gz"};
+const STORE_KEY = "boss101_passcode";
+const $ = id => document.getElementById(id);
+
+function bytes(b64) { return Uint8Array.from(atob(b64), c => c.charCodeAt(0)); }
+
+async function makeKey(passcode) {
+  const base = await crypto.subtle.importKey("raw", new TextEncoder().encode(passcode), "PBKDF2", false, ["deriveKey"]);
+  return crypto.subtle.deriveKey(
+    { name: "PBKDF2", salt: bytes(SETTINGS.salt), iterations: SETTINGS.iterations, hash: "SHA-256" },
+    base, { name: "AES-GCM", length: 256 }, false, ["decrypt"]);
+}
+
+async function unlock(key, name) {
+  const data = new Uint8Array(await (await fetch(name, { cache: "no-store" })).arrayBuffer());
+  return crypto.subtle.decrypt({ name: "AES-GCM", iv: data.slice(0, 12) }, key, data.slice(12));
+}
+
+async function play(passcode, remember) {
+  $("go").disabled = true;
+  $("message").textContent = "";
+  $("go").textContent = "Unlocking...";
+  let page, bundle;
+  try {
+    const key = await makeKey(passcode);
+    page = new TextDecoder().decode(await unlock(key, "game.html.enc"));  // fails if the passcode is wrong
+    bundle = await unlock(key, SETTINGS.bundle + ".enc");
+  } catch (e) {
+    localStorage.removeItem(STORE_KEY);
+    $("message").textContent = "Wrong passcode, try again";
+    $("go").disabled = false;
+    $("go").textContent = "Play";
+    $("passcode").select();
+    return;
+  }
+  if (remember) localStorage.setItem(STORE_KEY, passcode);
+  // When the game asks for its bundle, hand it the unlocked copy instead of downloading
+  const realFetch = window.fetch.bind(window);
+  window.fetch = (input, init) => {
+    const url = typeof input === "string" ? input : input.url;
+    if (url.split("?")[0].split("#")[0].endsWith(SETTINGS.bundle)) {
+      return Promise.resolve(new Response(bundle.slice(0), { status: 200, headers: { "Content-Type": "application/gzip" } }));
+    }
+    return realFetch(input, init);
+  };
+  document.open();
+  document.write(page);
+  document.close();
+}
+
+$("gate").addEventListener("submit", e => {
+  e.preventDefault();
+  const passcode = $("passcode").value.trim();
+  if (passcode) play(passcode, $("remember").checked);
+});
+
+const saved = localStorage.getItem(STORE_KEY);
+if (saved) play(saved, true);
+</script>
+</body>
+</html>
